@@ -2,16 +2,22 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\HasStableUuid;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Sale extends Model
 {
+    use HasStableUuid;
+
     protected $table = 'sales';
 
     protected $fillable = [
+        'uuid',
         'invoice_number',
+        'idempotency_key',
+        'terminal_id',
         'user_id',
         'customer_id',
         'subtotal',

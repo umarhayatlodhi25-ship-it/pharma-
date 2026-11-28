@@ -118,7 +118,7 @@ class SettingsController extends Controller
             'footer_text'         => 'nullable|string|max:500',
             'currency'            => 'required|string|max:10',
             'timezone'            => 'required|string|max:50',
-            'logo'                => 'nullable|image|mimes:jpeg,png,jpg,webp,svg|max:2048',
+            'logo'                => 'nullable|image|mimes:jpeg,png,jpg,webp|dimensions:max_width=2000,max_height=2000|max:2048',
             'remove_logo'         => 'nullable|boolean',
         ]);
 

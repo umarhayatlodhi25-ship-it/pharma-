@@ -26,44 +26,29 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        if (app()->environment('production')) {
+        if (app()->environment('production') && env('FORCE_HTTPS', false)) {
             URL::forceScheme('https');
         }
 
         \Illuminate\Support\Facades\Event::listen(function (\Illuminate\Database\Events\ConnectionEstablished $event) {
             if ($event->connection->getDriverName() === 'pgsql') {
                 $event->connection->getPdo()->setAttribute(\PDO::ATTR_EMULATE_PREPARES, true);
-
-                // Auto-heal production schema on Neon PostgreSQL (prevents missing column errors on serverless deployments)
-                static $schemaSynced = false;
-                if (!$schemaSynced) {
-                    $schemaSynced = true;
-                    try {
-                        $event->connection->statement('ALTER TABLE medicines ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP NULL');
-                        $event->connection->statement("CREATE TABLE IF NOT EXISTS product_audit_logs (
-                            id BIGSERIAL PRIMARY KEY,
-                            user_id BIGINT NULL REFERENCES users(id) ON DELETE SET NULL,
-                            user_name VARCHAR(255) NULL,
-                            user_email VARCHAR(255) NULL,
-                            action VARCHAR(255) NOT NULL,
-                            description TEXT NULL,
-                            ip_address VARCHAR(45) NULL,
-                            user_agent TEXT NULL,
-                            affected_product_ids JSONB NULL,
-                            summary JSONB NULL,
-                            status VARCHAR(50) DEFAULT 'success',
-                            created_at TIMESTAMP NULL,
-                            updated_at TIMESTAMP NULL
-                        )");
-                    } catch (\Throwable $e) {
-                        // Non-blocking fallback
-                    }
-                }
             }
         });
 
-        // Centralized Account Profile sharing across all views
-        \Illuminate\Support\Facades\View::composer('*', function ($view) {
+        // Schema changes for medicines.deleted_at and product_audit_logs are
+        // handled exclusively by their migrations. Do not execute DDL while
+        // booting normal HTTP requests, especially on serverless deployments.
+
+        // Share account profile only with views that actually use it.
+        // Loading it for every view (including public login pages) establishes
+        // a database connection and runs an unnecessary singleton lookup.
+        \Illuminate\Support\Facades\View::composer([
+            'livewire.pos.pos-counter',
+            'admin.sales.receipt',
+            'admin.purchases.pdf',
+            'admin.purchases.print',
+        ], function ($view) {
             try {
                 if (\Illuminate\Support\Facades\Schema::hasTable('account_profiles')) {
                     $view->with('accountProfile', account_profile());

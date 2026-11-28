@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\HasStableUuid;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use App\Models\Supplier;
@@ -9,9 +10,10 @@ use App\Models\PurchaseInvoiceItem;
 
 class PurchaseInvoice extends Model
 {
-    use HasFactory;
+    use HasFactory, HasStableUuid;
 
     protected $fillable = [
+        'uuid',
         'supplier_id',
         'invoice_number',
         'purchase_date',

@@ -2,13 +2,17 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\HasStableUuid;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class MedicineBatch extends Model
 {
+    use HasStableUuid;
+
     protected $fillable = [
+        'uuid',
         'medicine_id',
         'supplier_id',
         'batch_number',

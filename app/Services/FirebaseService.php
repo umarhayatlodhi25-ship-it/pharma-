@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\User;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -13,12 +14,121 @@ class FirebaseService
      */
     protected static function getDbUrl(): string
     {
-        $url = config('services.firebase.database_url', 'https://pharmacymanagesystem-default-rtdb.firebaseio.com');
-        return rtrim($url, '/');
+        $url = config('services.firebase.database_url', '');
+        return rtrim((string) $url, '/');
     }
 
     /**
-     * Save/Update a user in Firebase Realtime Database.
+     * Verify a Firebase ID Token (RS256 JWT) server-side against Google's public X.509 certificates.
+     * Returns decoded payload claims on success, or null on any validation failure.
+     */
+    public static function verifyIdToken(string $idToken): ?array
+    {
+        $projectId = (string) config('services.firebase.project_id', '');
+        if ($projectId === '' || $idToken === '') {
+            return null;
+        }
+
+        $parts = explode('.', $idToken);
+        if (count($parts) !== 3) {
+            return null;
+        }
+
+        [$encodedHeader, $encodedPayload, $encodedSignature] = $parts;
+
+        $headerJson = self::base64UrlDecode($encodedHeader);
+        $payloadJson = self::base64UrlDecode($encodedPayload);
+        $signature = self::base64UrlDecode($encodedSignature);
+
+        if ($headerJson === false || $payloadJson === false || $signature === false) {
+            return null;
+        }
+
+        $header = json_decode($headerJson, true);
+        $payload = json_decode($payloadJson, true);
+
+        if (!is_array($header) || !is_array($payload)) {
+            return null;
+        }
+
+        if (($header['alg'] ?? '') !== 'RS256' || empty($header['kid'])) {
+            return null;
+        }
+
+        // Validate standard Firebase ID token claims before signature check
+        $now = time();
+        $expectedIss = 'https://securetoken.google.com/' . $projectId;
+
+        if (($payload['aud'] ?? '') !== $projectId) {
+            return null;
+        }
+        if (($payload['iss'] ?? '') !== $expectedIss) {
+            return null;
+        }
+        if (empty($payload['sub']) || !is_string($payload['sub'])) {
+            return null;
+        }
+        if (empty($payload['exp']) || (int) $payload['exp'] <= $now) {
+            return null;
+        }
+        if (isset($payload['iat']) && (int) $payload['iat'] > $now + 300) {
+            return null;
+        }
+
+        // Fetch and cache Google's public X.509 certificates
+        $certs = self::getGooglePublicCertificates();
+        $kid = (string) $header['kid'];
+        if (empty($certs[$kid])) {
+            return null;
+        }
+
+        $publicKey = openssl_pkey_get_public($certs[$kid]);
+        if ($publicKey === false) {
+            return null;
+        }
+
+        $signedData = $encodedHeader . '.' . $encodedPayload;
+        $verified = openssl_verify($signedData, $signature, $publicKey, OPENSSL_ALGO_SHA256);
+
+        if ($verified !== 1) {
+            return null;
+        }
+
+        return $payload;
+    }
+
+    /**
+     * Fetch Google Secure Token public certificates (cached for 1 hour).
+     */
+    protected static function getGooglePublicCertificates(): array
+    {
+        return Cache::remember('firebase_google_x509_certs', 3600, function () {
+            try {
+                $response = Http::timeout(5)->get(
+                    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+                );
+                if ($response->successful() && is_array($response->json())) {
+                    return $response->json();
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Failed to fetch Firebase public certificates: ' . $e->getMessage());
+            }
+            return [];
+        });
+    }
+
+    protected static function base64UrlDecode(string $input): string|false
+    {
+        $remainder = strlen($input) % 4;
+        if ($remainder) {
+            $input .= str_repeat('=', 4 - $remainder);
+        }
+        return base64_decode(strtr($input, '-_', '+/'), true);
+    }
+
+    /**
+     * Save/Update non-sensitive user metadata in Firebase (never sync password hashes).
+     * Intended for asynchronous background sync only.
      */
     public static function syncUser(User $user): bool
     {
@@ -26,15 +136,21 @@ class FirebaseService
             return false;
         }
 
+        $dbUrl = self::getDbUrl();
+        if ($dbUrl === '') {
+            return false;
+        }
+
         try {
-            $url = self::getDbUrl() . "/users/" . md5(strtolower(trim($user->email))) . ".json";
-            
+            $url = $dbUrl . '/users/' . md5(strtolower(trim($user->email))) . '.json';
+
+            // Never include password hashes or credentials in cloud payloads
             $payload = [
                 'id' => $user->id,
                 'name' => $user->name,
                 'email' => strtolower(trim($user->email)),
-                'role' => $user->role ?? 'admin',
-                'password' => $user->password,
+                'role' => $user->role ?? 'cashier',
+                'status' => $user->status ?? 'active',
                 'deleted_at' => $user->deleted_at?->toIso8601String(),
                 'created_at' => $user->created_at?->toIso8601String() ?? now()->toIso8601String(),
                 'updated_at' => now()->toIso8601String(),
@@ -49,134 +165,22 @@ class FirebaseService
     }
 
     /**
-     * Delete user from Firebase.
+     * Delete user metadata from Firebase.
      */
     public static function deleteUser(string $email): bool
     {
+        $dbUrl = self::getDbUrl();
+        if ($dbUrl === '') {
+            return false;
+        }
+
         try {
-            $url = self::getDbUrl() . "/users/" . md5(strtolower(trim($email))) . ".json";
+            $url = $dbUrl . '/users/' . md5(strtolower(trim($email))) . '.json';
             $response = Http::timeout(4)->delete($url);
             return $response->successful();
         } catch (\Throwable $e) {
             Log::error('Firebase deleteUser error: ' . $e->getMessage());
             return false;
-        }
-    }
-
-    /**
-     * Fetch all users from Firebase Realtime Database.
-     */
-    public static function getUsersFromFirebase(): array
-    {
-        try {
-            $url = self::getDbUrl() . "/users.json";
-            $response = Http::timeout(4)->get($url);
-            
-            if ($response->successful()) {
-                $data = $response->json();
-                return is_array($data) ? $data : [];
-            }
-        } catch (\Throwable $e) {
-            Log::error('Firebase getUsersFromFirebase error: ' . $e->getMessage());
-        }
-        return [];
-    }
-
-    /**
-     * Sync Firebase Users into local database if missing.
-     */
-    public static function syncFirebaseUsersToLocal(): void
-    {
-        try {
-            $fbUsers = self::getUsersFromFirebase();
-            if (empty($fbUsers)) {
-                return;
-            }
-
-            foreach ($fbUsers as $key => $fbData) {
-                if (empty($fbData['email'])) continue;
-
-                $email = strtolower(trim($fbData['email']));
-                if (str_contains($email, '@example.')) continue;
-
-                $existingUser = User::withTrashed()->where('email', $email)->first();
-
-                if ($existingUser) {
-                    // Update name, role, password or trash status if changed remotely
-                    $dirty = false;
-                    if (!empty($fbData['name']) && $existingUser->name !== $fbData['name']) {
-                        $existingUser->name = $fbData['name'];
-                        $dirty = true;
-                    }
-                    if (!empty($fbData['role']) && $existingUser->role !== $fbData['role']) {
-                        $existingUser->role = $fbData['role'];
-                        $dirty = true;
-                    }
-                    if (!empty($fbData['password']) && $existingUser->password !== $fbData['password']) {
-                        $existingUser->setRawAttributes(array_merge($existingUser->getAttributes(), [
-                            'password' => $fbData['password'],
-                        ]));
-                        $dirty = true;
-                    }
-                    if (!empty($fbData['deleted_at']) && !$existingUser->trashed()) {
-                        $existingUser->deleted_at = $fbData['deleted_at'];
-                        $dirty = true;
-                    } elseif (empty($fbData['deleted_at']) && $existingUser->trashed()) {
-                        $existingUser->deleted_at = null;
-                        $dirty = true;
-                    }
-                    if ($dirty) {
-                        $existingUser->saveQuietly();
-                    }
-                    continue;
-                }
-
-                $user = new User();
-                $user->name = $fbData['name'] ?? 'Pharmacy User';
-                $user->email = $email;
-                $user->role = $fbData['role'] ?? 'admin';
-                
-                // Preserve raw password hash
-                if (!empty($fbData['password'])) {
-                    $user->setRawAttributes(array_merge($user->getAttributes(), [
-                        'name' => $fbData['name'] ?? 'Pharmacy User',
-                        'email' => $email,
-                        'role' => $fbData['role'] ?? 'admin',
-                        'password' => $fbData['password'],
-                    ]));
-                } else {
-                    $user->password = 'admin123';
-                }
-
-                if (!empty($fbData['deleted_at'])) {
-                    $user->deleted_at = $fbData['deleted_at'];
-                }
-
-                $user->saveQuietly();
-            }
-        } catch (\Throwable $e) {
-            Log::error('Firebase syncFirebaseUsersToLocal error: ' . $e->getMessage());
-        }
-    }
-
-    /**
-     * Ensure local database is seeded with default users.
-     */
-    public static function ensureDatabaseSeeded(): void
-    {
-        try {
-            self::syncFirebaseUsersToLocal();
-
-            if (User::withTrashed()->count() === 0) {
-                $admin = new User();
-                $admin->name = 'Muhammad Faizan Khan Lodhi';
-                $admin->email = 'admin@pharmacy.com';
-                $admin->role = 'admin';
-                $admin->password = 'admin123';
-                $admin->saveQuietly();
-            }
-        } catch (\Throwable $e) {
-            Log::error('ensureDatabaseSeeded error: ' . $e->getMessage());
         }
     }
 }

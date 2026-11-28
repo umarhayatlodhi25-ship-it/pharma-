@@ -1,14 +1,14 @@
 <!-- Firebase Direct Engine -->
 <script>
   window.firebaseConfig = {
-    apiKey: "{{ config('services.firebase.api_key') ?: 'AIzaSyCtxBnw5jv06A58wzB9WfNbY35O0XxNcNc' }}",
-    authDomain: "{{ config('services.firebase.auth_domain') ?: 'pharmacymanagesystem.firebaseapp.com' }}",
-    databaseURL: "{{ config('services.firebase.database_url') ?: 'https://pharmacymanagesystem-default-rtdb.firebaseio.com' }}",
-    projectId: "{{ config('services.firebase.project_id') ?: 'pharmacymanagesystem' }}",
-    storageBucket: "{{ config('services.firebase.storage_bucket') ?: 'pharmacymanagesystem.firebasestorage.app' }}",
-    messagingSenderId: "{{ config('services.firebase.messaging_sender_id') ?: '227901150233' }}",
-    appId: "{{ config('services.firebase.app_id') ?: '1:227901150233:web:591a4ea18dc3b4e7d84688' }}",
-    measurementId: "{{ config('services.firebase.measurement_id') ?: 'G-4G8B6Y9X28' }}"
+    apiKey: "{{ config('services.firebase.api_key') }}",
+    authDomain: "{{ config('services.firebase.auth_domain') }}",
+    databaseURL: "{{ config('services.firebase.database_url') }}",
+    projectId: "{{ config('services.firebase.project_id') }}",
+    storageBucket: "{{ config('services.firebase.storage_bucket') }}",
+    messagingSenderId: "{{ config('services.firebase.messaging_sender_id') }}",
+    appId: "{{ config('services.firebase.app_id') }}",
+    measurementId: "{{ config('services.firebase.measurement_id') }}"
   };
 
   function getFirebaseAuth() {
@@ -25,16 +25,16 @@
     const btn = document.getElementById('firebase-google-btn');
     if (btn) btn.innerHTML = '<span>Verifying account & logging in...</span>';
 
+    const idToken = await user.getIdToken();
     const response = await fetch('/login/firebase', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'Accept': 'application/json',
         'X-CSRF-TOKEN': '{{ csrf_token() }}'
       },
       body: JSON.stringify({
-        email: user.email,
-        name: user.displayName,
-        uid: user.uid
+        id_token: idToken
       })
     });
 
@@ -122,49 +122,4 @@
     }
   });
 
-  @auth
-  const currentRole = "{{ auth()->user()->role }}";
-  const userEmailHash = "{{ md5(auth()->user()->email) }}";
-  let isUpdatingRole = false;
-
-  function showRoleUpdatedToast(newRole) {
-    const toast = document.createElement('div');
-    toast.className = 'fixed top-5 right-5 z-[9999] bg-slate-900 text-white px-5 py-4 rounded-xl shadow-2xl flex items-center space-x-3 border border-blue-500/50 animate-bounce';
-    toast.innerHTML = `
-      <div class="bg-blue-600 p-2 rounded-lg">
-        <i class="fa-solid fa-user-shield text-white text-lg"></i>
-      </div>
-      <div>
-        <h5 class="font-bold text-sm">Role Updated!</h5>
-        <p class="text-xs text-slate-300">Your role has been changed to <span class="font-bold text-blue-400 uppercase">${newRole}</span>. Updating dashboard...</p>
-      </div>
-    `;
-    document.body.appendChild(toast);
-  }
-
-  function handleRoleChange(newRole) {
-    if (isUpdatingRole) return;
-    if (newRole && newRole.toLowerCase() !== currentRole.toLowerCase()) {
-      isUpdatingRole = true;
-      showRoleUpdatedToast(newRole);
-      setTimeout(() => {
-        window.location.reload();
-      }, 1200);
-    }
-  }
-
-  try {
-    if (typeof firebase !== 'undefined') {
-      const db = firebase.database();
-      db.ref('users/' + userEmailHash + '/role').on('value', (snapshot) => {
-        const val = snapshot.val();
-        if (val && val.toLowerCase() !== currentRole.toLowerCase()) {
-          handleRoleChange(val);
-        }
-      });
-    }
-  } catch (e) {
-    console.warn('Realtime listener error:', e);
-  }
-  @endauth
 </script>

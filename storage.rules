@@ -1,0 +1,104 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isAuthenticated() {
+      return request.auth != null && request.auth.token != null;
+    }
+
+    function belongsToPharmacy(pharmacyId) {
+      return isAuthenticated()
+        && request.auth.token.pharmacy_id != null
+        && request.auth.token.pharmacy_id == pharmacyId;
+    }
+
+    function belongsToBranch(pharmacyId, branchId) {
+      return belongsToPharmacy(pharmacyId)
+        && request.auth.token.branch_id != null
+        && request.auth.token.branch_id == branchId;
+    }
+
+    function hasRole(allowedRoles) {
+      return isAuthenticated()
+        && request.auth.token.role != null
+        && request.auth.token.role in allowedRoles;
+    }
+
+    function isAdminOrSyncAgent(pharmacyId) {
+      return belongsToPharmacy(pharmacyId)
+        && (hasRole(['admin']) || request.auth.token.sync_agent == true);
+    }
+
+    function isAllowedImage() {
+      return request.resource.size <= 2 * 1024 * 1024
+        && request.resource.contentType.matches('image/(png|jpeg|jpg|webp)');
+    }
+
+    function isAllowedDocument() {
+      return request.resource.size <= 10 * 1024 * 1024
+        && (
+          request.resource.contentType == 'application/pdf'
+          || request.resource.contentType.matches('image/(png|jpeg|jpg|webp)')
+        );
+    }
+
+    // 1. Pharmacy-Level Documents & Logos
+    match /pharmacies/{pharmacyId}/documents/{fileName} {
+      allow read: if belongsToPharmacy(pharmacyId);
+      allow write: if isAdminOrSyncAgent(pharmacyId) && isAllowedDocument();
+    }
+
+    match /logos/{pharmacyId}/{fileName} {
+      allow read: if belongsToPharmacy(pharmacyId);
+      allow write: if isAdminOrSyncAgent(pharmacyId) && isAllowedImage();
+    }
+
+    // 2. Branch-Level Documents
+    match /pharmacies/{pharmacyId}/branches/{branchId}/documents/{fileName} {
+      allow read: if belongsToBranch(pharmacyId, branchId) || (belongsToPharmacy(pharmacyId) && hasRole(['admin']));
+      allow write: if (belongsToBranch(pharmacyId, branchId) && hasRole(['admin', 'pharmacist', 'assistant_admin']))
+        && isAllowedDocument();
+    }
+
+    // 3. Product Images
+    match /pharmacies/{pharmacyId}/branches/{branchId}/products/{fileName} {
+      allow read: if belongsToBranch(pharmacyId, branchId) || (belongsToPharmacy(pharmacyId) && hasRole(['admin']));
+      allow write: if (belongsToBranch(pharmacyId, branchId) && hasRole(['admin', 'pharmacist', 'assistant_admin']))
+        && isAllowedImage();
+    }
+
+    // 4. Reports (PDF / CSV / XLSX)
+    match /pharmacies/{pharmacyId}/branches/{branchId}/reports/{fileName} {
+      allow read: if (belongsToBranch(pharmacyId, branchId) && hasRole(['admin', 'pharmacist', 'assistant_admin']))
+        || isAdminOrSyncAgent(pharmacyId);
+      allow write: if isAdminOrSyncAgent(pharmacyId)
+        && request.resource.size <= 25 * 1024 * 1024
+        && (
+          request.resource.contentType == 'application/pdf'
+          || request.resource.contentType == 'text/csv'
+          || request.resource.contentType == 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        );
+    }
+
+    // 5. Authorized Attachments
+    match /pharmacies/{pharmacyId}/branches/{branchId}/attachments/{fileName} {
+      allow read: if belongsToBranch(pharmacyId, branchId) || (belongsToPharmacy(pharmacyId) && hasRole(['admin']));
+      allow write: if (belongsToBranch(pharmacyId, branchId) && hasRole(['admin', 'pharmacist', 'assistant_admin', 'hospital', 'doctor']))
+        && isAllowedDocument();
+    }
+
+    // 6. Encrypted Database & Document Backups (Admin / Sync Agent Only)
+    match /backups/{pharmacyId}/{branchId}/{fileName} {
+      allow read: if isAdminOrSyncAgent(pharmacyId);
+      allow write: if isAdminOrSyncAgent(pharmacyId)
+        && request.resource.size < 100 * 1024 * 1024
+        && (fileName.matches('.*\\.enc$') || fileName.matches('.*\\.manifest\\.json$'));
+    }
+
+    // Deny-by-Default for All Unmatched Paths & Executables
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

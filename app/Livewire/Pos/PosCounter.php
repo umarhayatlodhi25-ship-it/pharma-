@@ -9,6 +9,7 @@ use App\Models\MedicineBatch;
 use App\Models\MedicinePackaging;
 use App\Models\Sale;
 use App\Models\SaleItem;
+use App\Services\InvoiceNumberService;
 use App\Services\PackagingService;
 use App\Services\StockLedgerService;
 use Illuminate\Support\Facades\DB;
@@ -27,6 +28,7 @@ class PosCounter extends Component
     public $customer_id = '';
     public $customer_outstanding = 0;
     public $restored_hold_ref = '';
+    public $checkoutIdempotencyKey = '';
 
     // Public properties for direct calculation
     public $subtotal = 0;
@@ -75,6 +77,7 @@ class PosCounter extends Component
 
     public function mount()
     {
+        $this->checkoutIdempotencyKey = (string) Str::uuid();
         if (request()->has('restore_hold')) {
             $this->restoreHoldInvoice(request('restore_hold'));
         } else {
@@ -92,9 +95,12 @@ class PosCounter extends Component
         $customer = $this->customer_id ? Customer::find($this->customer_id) : null;
         $customerName = $customer ? $customer->name : 'Walk-in Customer';
 
+        $holdRef = app(InvoiceNumberService::class)->nextNumber('HOLD');
+
         $hold = HoldInvoice::create([
-            'reference_number' => 'HOLD-' . rand(1000, 9999),
-            'user_id' => auth()->id() ?? 1,
+            'reference_number' => $holdRef,
+            'terminal_id' => request()->header('X-Device-Id') ?: null,
+            'user_id' => auth()->id(),
             'customer_id' => $this->customer_id ?: null,
             'customer_name' => $customerName,
             'cart_data' => $this->cart,
@@ -612,6 +618,7 @@ class PosCounter extends Component
         $this->discount = 0;
         $this->tax = 0;
         $this->paid_amount = 0;
+        $this->checkoutIdempotencyKey = (string) Str::uuid();
         $this->calculateTotals();
     }
 
@@ -778,16 +785,23 @@ class PosCounter extends Component
                     }
                 }
 
-                if (!\App\Models\User::where('id', 1)->exists() && !\App\Models\User::where('email', 'admin@pharmacy.com')->exists()) {
-                    \App\Models\User::create([
-                        'id' => 1,
-                        'name' => 'Admin',
-                        'email' => 'admin@pharmacy.com',
-                        'password' => bcrypt('password'),
-                    ]);
+                $cashierId = auth()->id();
+                if (!$cashierId) {
+                    throw new \Exception('Authentication required to complete checkout.');
+                }
+
+                $idempotencyKey = trim((string) $this->checkoutIdempotencyKey);
+                if ($idempotencyKey !== '') {
+                    $existingSale = Sale::where('idempotency_key', $idempotencyKey)->first();
+                    if ($existingSale) {
+                        $lastSaleId = $existingSale->id;
+                        return;
+                    }
                 }
 
                 $paid = is_numeric($this->paid_amount) ? (float)$this->paid_amount : 0;
+                $disc = is_numeric($this->discount) ? (float)$this->discount : 0;
+                $tx = is_numeric($this->tax) ? (float)$this->tax : 0;
                 
                 $status = 'paid';
                 if ($paid == 0 && $this->totalAmount > 0) {
@@ -796,11 +810,17 @@ class PosCounter extends Component
                     $status = 'partial';
                 }
 
+                $invoiceNumber = app(InvoiceNumberService::class)->nextNumber('INV');
+
                 $sale = Sale::create([
-                    'invoice_number' => 'INV-' . time(),
-                    'user_id' => auth()->id() ?? 1,
+                    'invoice_number' => $invoiceNumber,
+                    'idempotency_key' => $idempotencyKey !== '' ? $idempotencyKey : null,
+                    'terminal_id' => request()->header('X-Device-Id') ?: null,
+                    'user_id' => $cashierId,
                     'customer_id' => $this->customer_id ?: null,
                     'subtotal' => $this->subtotal,
+                    'discount' => $disc,
+                    'tax' => $tx,
                     'total_amount' => $this->totalAmount,
                     'paid_amount' => $paid,
                     'change_amount' => $this->changeAmount,
@@ -814,7 +834,7 @@ class PosCounter extends Component
                         'amount' => $paid,
                         'payment_method' => 'cash',
                         'payment_date' => now(),
-                        'user_id' => auth()->id() ?? 1,
+                        'user_id' => $cashierId,
                         'remarks' => 'Initial payment for ' . $sale->invoice_number,
                     ]);
                 }
@@ -871,6 +891,26 @@ class PosCounter extends Component
                             notes: "POS Checkout #{$sale->invoice_number}: {$itemQtyProportion} {$item['unit']} (batch {$batch->batch_number})"
                         );
                     }
+                }
+
+                if ($sale->uuid) {
+                    app(\App\Services\Firebase\FirebaseOutboxService::class)->enqueue(
+                        eventType: 'sale.created',
+                        aggregateType: 'sale',
+                        aggregateUuid: $sale->uuid,
+                        payload: [
+                            'invoice_number' => $sale->invoice_number,
+                            'idempotency_key' => $sale->idempotency_key,
+                            'terminal_id' => $sale->terminal_id,
+                            'subtotal' => (float) $sale->subtotal,
+                            'discount' => (float) ($sale->discount ?? 0),
+                            'tax' => (float) ($sale->tax ?? 0),
+                            'total_amount' => (float) $sale->total_amount,
+                            'paid_amount' => (float) $sale->paid_amount,
+                            'payment_status' => $sale->payment_status,
+                            'created_at' => $sale->created_at?->toIso8601String() ?? now()->toIso8601String(),
+                        ]
+                    );
                 }
             });
 
