@@ -3,50 +3,177 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Helper functions
+    // =========================================================================
+    // Helper Functions — Authentication, Tenant Isolation & Role Authorization
+    // =========================================================================
+
     function isAuthenticated() {
-      return request.auth != null;
+      return request.auth != null && request.auth.token != null;
     }
 
-    // Medicines Collection
-    match /medicines/{medicineId} {
-      allow read: if true; // Publicly readable for POS & inventory
-      allow write: if true; // Allow adding & updating medicines
+    function belongsToPharmacy(pharmacyId) {
+      return isAuthenticated()
+        && request.auth.token.pharmacy_id != null
+        && request.auth.token.pharmacy_id == pharmacyId;
     }
 
-    // Medicine Batches Collection
-    match /batches/{batchId} {
-      allow read: if true;
-      allow write: if true;
+    function belongsToBranch(pharmacyId, branchId) {
+      return belongsToPharmacy(pharmacyId)
+        && request.auth.token.branch_id != null
+        && request.auth.token.branch_id == branchId;
     }
 
-    // Hold Invoices Collection
-    match /hold_invoices/{holdId} {
-      allow read: if true;
-      allow write: if true;
+    function hasRole(allowedRoles) {
+      return isAuthenticated()
+        && request.auth.token.role != null
+        && request.auth.token.role in allowedRoles;
     }
 
-    // Sales Transactions Collection
-    match /sales/{saleId} {
-      allow read: if true;
-      allow write: if true;
+    function isAdmin(pharmacyId) {
+      return belongsToPharmacy(pharmacyId) && hasRole(['admin']);
     }
 
-    // Customers Collection
-    match /customers/{customerId} {
-      allow read: if true;
-      allow write: if true;
+    function isStaff(pharmacyId, branchId) {
+      return belongsToBranch(pharmacyId, branchId)
+        && hasRole(['admin', 'pharmacist', 'assistant_admin', 'cashier', 'hospital']);
     }
 
-    // Users Collection
-    match /users/{userId} {
-      allow read: if true;
-      allow write: if true;
+    function isClinicalOrAdmin(pharmacyId, branchId) {
+      return belongsToBranch(pharmacyId, branchId)
+        && hasRole(['admin', 'pharmacist', 'assistant_admin', 'hospital', 'doctor']);
     }
 
-    // Default rule for all other documents
+    function isSyncAgent(pharmacyId) {
+      return belongsToPharmacy(pharmacyId)
+        && request.auth.token.sync_agent == true;
+    }
+
+    // =========================================================================
+    // Global Master Reference Collections (Read-Only for Authenticated Clients)
+    // =========================================================================
+    match /global/manufacturers/{manufacturerId} {
+      allow read: if isAuthenticated();
+      allow write: if false;
+    }
+
+    match /global/generics/{genericId} {
+      allow read: if isAuthenticated();
+      allow write: if false;
+    }
+
+    match /global/medicine_master/{medicineId} {
+      allow read: if isAuthenticated();
+      allow write: if false; // Managed strictly via Firebase Admin SDK / Cloud Functions
+    }
+
+    // =========================================================================
+    // Pharmacy Tenant Root & Users
+    // =========================================================================
+    match /pharmacies/{pharmacyId} {
+      allow read: if belongsToPharmacy(pharmacyId);
+      allow write: if isAdmin(pharmacyId) || isSyncAgent(pharmacyId);
+
+      match /users/{userId} {
+        allow read: if isAdmin(pharmacyId) || (belongsToPharmacy(pharmacyId) && request.auth.uid == userId);
+        // Never allow client-side password hash storage or self-escalation of roles
+        allow create, update: if (isAdmin(pharmacyId) || isSyncAgent(pharmacyId))
+          && !('password' in request.resource.data);
+        allow delete: if false; // Use soft deletes via deleted_at
+      }
+
+      // =======================================================================
+      // Branch-Scoped Pharmacy & Hospital Collections
+      // =======================================================================
+      match /branches/{branchId} {
+        allow read: if belongsToBranch(pharmacyId, branchId) || isAdmin(pharmacyId);
+        allow write: if isAdmin(pharmacyId) || isSyncAgent(pharmacyId);
+
+        // Operational Medicines & Batches
+        match /medicines/{medicineId} {
+          allow read: if isStaff(pharmacyId, branchId) || isAdmin(pharmacyId);
+          allow create, update: if (belongsToBranch(pharmacyId, branchId) && hasRole(['admin', 'pharmacist', 'assistant_admin']))
+            || isSyncAgent(pharmacyId);
+          allow delete: if false;
+        }
+
+        match /batches/{batchId} {
+          allow read: if isStaff(pharmacyId, branchId) || isAdmin(pharmacyId);
+          allow create, update: if (belongsToBranch(pharmacyId, branchId) && hasRole(['admin', 'pharmacist', 'assistant_admin']))
+            || isSyncAgent(pharmacyId);
+          allow delete: if false;
+        }
+
+        // Immutable Stock & Financial Ledgers (Create-Only / Sync-Agent Idempotent)
+        match /stock_movements/{movementId} {
+          allow read: if isStaff(pharmacyId, branchId) || isAdmin(pharmacyId);
+          allow create: if (isStaff(pharmacyId, branchId) || isSyncAgent(pharmacyId))
+            && request.resource.data.keys().hasAll(['medicine_uuid', 'type', 'base_quantity', 'created_at']);
+          allow update, delete: if false;
+        }
+
+        match /sales/{saleId} {
+          allow read: if isStaff(pharmacyId, branchId) || isAdmin(pharmacyId);
+          allow create: if (isStaff(pharmacyId, branchId) || isSyncAgent(pharmacyId))
+            && request.resource.data.keys().hasAll(['invoice_number', 'total_amount', 'payment_status', 'created_at'])
+            && request.resource.data.total_amount is number
+            && request.resource.data.total_amount >= 0;
+          allow update, delete: if false;
+        }
+
+        match /purchases/{purchaseId} {
+          allow read: if (belongsToBranch(pharmacyId, branchId) && hasRole(['admin', 'pharmacist', 'assistant_admin']))
+            || isAdmin(pharmacyId);
+          allow create: if ((belongsToBranch(pharmacyId, branchId) && hasRole(['admin', 'pharmacist', 'assistant_admin'])) || isSyncAgent(pharmacyId))
+            && request.resource.data.keys().hasAll(['invoice_number', 'grand_total', 'purchase_date']);
+          allow update, delete: if false;
+        }
+
+        match /suppliers/{supplierId} {
+          allow read: if (belongsToBranch(pharmacyId, branchId) && hasRole(['admin', 'pharmacist', 'assistant_admin']))
+            || isAdmin(pharmacyId);
+          allow create, update: if (belongsToBranch(pharmacyId, branchId) && hasRole(['admin', 'pharmacist', 'assistant_admin']))
+            || isSyncAgent(pharmacyId);
+          allow delete: if false;
+        }
+
+        match /customers/{customerId} {
+          allow read: if isStaff(pharmacyId, branchId) || isAdmin(pharmacyId);
+          allow create, update: if isStaff(pharmacyId, branchId) || isSyncAgent(pharmacyId);
+          allow delete: if false;
+        }
+
+        match /patients/{patientId} {
+          allow read: if isClinicalOrAdmin(pharmacyId, branchId) || isAdmin(pharmacyId);
+          allow create, update: if (belongsToBranch(pharmacyId, branchId) && hasRole(['admin', 'hospital', 'assistant_admin', 'pharmacist']))
+            || isSyncAgent(pharmacyId);
+          allow delete: if false;
+        }
+
+        match /hospital_bills/{billId} {
+          allow read: if isClinicalOrAdmin(pharmacyId, branchId) || isAdmin(pharmacyId);
+          allow create, update: if (belongsToBranch(pharmacyId, branchId) && hasRole(['admin', 'hospital', 'assistant_admin', 'pharmacist']))
+            || isSyncAgent(pharmacyId);
+          allow delete: if false;
+        }
+
+        match /audit_logs/{logId} {
+          allow read: if isAdmin(pharmacyId);
+          allow create: if isStaff(pharmacyId, branchId) || isSyncAgent(pharmacyId);
+          allow update, delete: if false;
+        }
+
+        match /sync_metadata/{docId} {
+          allow read: if isAdmin(pharmacyId) || isSyncAgent(pharmacyId);
+          allow write: if isSyncAgent(pharmacyId);
+        }
+      }
+    }
+
+    // =========================================================================
+    // Deny-by-Default Rule for All Unmatched Paths
+    // =========================================================================
     match /{document=**} {
-      allow read, write: if true;
+      allow read, write: if false;
     }
   }
 }

@@ -16,40 +16,9 @@ class User extends Authenticatable
 
     protected static function booted(): void
     {
-        static::saved(function (User $user) {
-            if (app()->environment('testing') || str_contains($user->email ?? '', '@example.')) {
-                return;
-            }
-            try {
-                \App\Services\FirebaseService::syncUser($user);
-            } catch (\Throwable $e) {
-                \Illuminate\Support\Facades\Log::warning('Firebase sync failed on saved event: ' . $e->getMessage());
-            }
-        });
-
-        static::deleted(function (User $user) {
-            if (app()->environment('testing') || str_contains($user->email ?? '', '@example.')) {
-                return;
-            }
-            try {
-                if (method_exists($user, 'isForceDeleting') && $user->isForceDeleting()) {
-                    \App\Services\FirebaseService::deleteUser($user->email);
-                } else {
-                    \App\Services\FirebaseService::syncUser($user);
-                }
-            } catch (\Throwable $e) {
-                \Illuminate\Support\Facades\Log::warning('Firebase delete failed on deleted event: ' . $e->getMessage());
-            }
-        });
-
-        static::restored(function (User $user) {
-            if (app()->environment('testing') || str_contains($user->email ?? '', '@example.')) {
-                return;
-            }
-            try {
-                \App\Services\FirebaseService::syncUser($user);
-            } catch (\Throwable $e) {
-                \Illuminate\Support\Facades\Log::warning('Firebase restore failed on restored event: ' . $e->getMessage());
+        static::creating(function (User $user) {
+            if (empty($user->uuid)) {
+                $user->uuid = (string) \Illuminate\Support\Str::uuid();
             }
         });
     }
@@ -60,6 +29,11 @@ class User extends Authenticatable
      * @var list<string>
      */
     protected $fillable = [
+        'uuid',
+        'firebase_uid',
+        'firebase_linked_at',
+        'pharmacy_id',
+        'branch_id',
         'name',
         'email',
         'password',
@@ -86,6 +60,7 @@ class User extends Authenticatable
     {
         return [
             'email_verified_at' => 'datetime',
+            'firebase_linked_at' => 'datetime',
             'password' => 'hashed',
         ];
     }

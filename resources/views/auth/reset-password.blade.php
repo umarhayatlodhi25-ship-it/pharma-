@@ -4,15 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Reset Password - Pharmacy Management System</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <style>
-        body {
-            font-family: 'Plus Jakarta Sans', sans-serif;
-        }
-    </style>
+    @vite(['resources/css/app.css', 'resources/js/app.js'])
 </head>
 <body class="bg-slate-100 flex items-center justify-center min-h-screen p-3 sm:p-6 lg:p-10">
 
@@ -78,6 +70,17 @@
                     @csrf
 
                     <div>
+                        <label for="token" class="block text-sm font-semibold text-slate-700 mb-1.5">Reset Token</label>
+                        <input type="text"
+                               id="token"
+                               name="token"
+                               value="{{ old('token', $token ?? request('token', '')) }}"
+                               class="w-full px-4 py-3 bg-slate-50/50 rounded-xl border border-slate-200 focus:bg-white focus:border-[#008080] focus:ring-4 focus:ring-[#008080]/15 text-slate-800 placeholder-slate-400 text-sm outline-none transition"
+                               required
+                               placeholder="Enter password reset token">
+                    </div>
+
+                    <div>
                         <label for="email" class="block text-sm font-semibold text-slate-700 mb-1.5">Account Email</label>
                         <div class="relative flex items-center">
                             <span class="absolute left-3.5 text-slate-400">
@@ -89,8 +92,8 @@
                                    id="email" 
                                    name="email" 
                                    value="{{ old('email', $email ?? '') }}"
-                                   class="w-full pl-10 pr-4 py-3 bg-slate-100 rounded-xl border border-slate-200 text-slate-600 text-sm outline-none cursor-not-allowed" 
-                                   readonly>
+                                   class="w-full pl-10 pr-4 py-3 bg-slate-50/50 rounded-xl border border-slate-200 focus:bg-white focus:border-[#008080] focus:ring-4 focus:ring-[#008080]/15 text-slate-800 placeholder-slate-400 text-sm outline-none transition" 
+                                   required>
                         </div>
                     </div>
 

@@ -13,17 +13,22 @@ class MigrationController extends Controller
 {
     private function checkToken(Request $request)
     {
+        $expectedToken = (string) env('MIGRATION_TEST_TOKEN', '');
+        if ($expectedToken === '') {
+            abort(403, 'Unauthorized migration access. Migration token is not configured.');
+        }
+
         $token = $request->input('token');
-        
+
         // If token is provided in request, check it and save to session
-        if ($token) {
-            if ($token !== env('MIGRATION_TEST_TOKEN')) {
+        if ($token !== null && $token !== '') {
+            if (!hash_equals($expectedToken, (string) $token)) {
                 abort(403, 'Unauthorized migration access. Invalid token.');
             }
             $request->session()->put('migration_authorized', true);
             return;
         }
-        
+
         // If no token in request, check session
         if (!$request->session()->get('migration_authorized')) {
             abort(403, 'Unauthorized migration access. Missing token.');

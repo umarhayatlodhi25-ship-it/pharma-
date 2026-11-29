@@ -4,8 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Pharmacy Management System</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    @vite(['resources/css/app.css', 'resources/js/app.js'])
     @livewireStyles
 </head>
 <body class="bg-slate-50 font-sans antialiased text-slate-800" x-data="{ mobileMenuOpen: false }">
@@ -266,6 +265,8 @@
                 </div>
 
                 <div class="flex items-center space-x-2 sm:space-x-4">
+                    @include('partials.online-offline-widget')
+
                     <!-- Bell Icon -->
                     <button class="relative p-2 text-slate-500 hover:text-slate-700 transition">
                         <i class="fa-regular fa-bell text-lg"></i>
@@ -281,7 +282,9 @@
 
                     <!-- User Profile Avatar & Metadata -->
                     <div class="flex items-center space-x-2.5 pl-2 border-l border-slate-200">
-                        <img src="https://ui-avatars.com/api/?name={{ urlencode(auth()->user()->name ?? 'User') }}&background=0284c7&color=fff&bold=true" class="w-8 h-8 sm:w-9 sm:h-9 rounded-full object-cover border border-slate-200 shadow-xs" alt="User Avatar">
+                        <div class="w-8 h-8 sm:w-9 sm:h-9 bg-sky-600 text-white rounded-full flex items-center justify-center font-bold text-sm border border-slate-200 shadow-xs">
+                            {{ strtoupper(substr(auth()->user()->name ?? 'U', 0, 1)) }}
+                        </div>
                         <div class="hidden md:block text-left">
                             <h4 class="text-xs font-bold text-slate-800 leading-tight">{{ auth()->user()->name ?? 'Guest User' }}</h4>
                             <p class="text-[10px] text-slate-400 font-medium tracking-wide uppercase">{{ auth()->user()->role ?? 'User' }}</p>
@@ -301,6 +304,5 @@
     </div>
 
     @livewireScripts
-    @include('partials.firebase')
 </body>
 </html>

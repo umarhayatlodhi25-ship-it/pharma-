@@ -39,349 +39,12 @@ Route::get('/token-display/live', [\App\Http\Controllers\TokenDisplayController:
 Route::get('/api/token-display/live', [\App\Http\Controllers\TokenDisplayController::class, 'liveData']);
 
 // ============================================================
-// Secure Admin Migration Routes (Token Protected)
+// Admin Migration Utility (Auth + Admin Role + Token + Throttle)
 // ============================================================
 
-// ONE-TIME SETUP: Run migrations + seed admin user on Neon DB
-Route::get('/admin/setup', function (\Illuminate\Http\Request $request) {
-    set_time_limit(120);
-    $output = [];
-    
-    // Force non-pooled connection for Neon migrations to prevent transaction aborts
-    $url = config('database.connections.pgsql.url');
-    $host = config('database.connections.pgsql.host');
-    if ($url) {
-        config(['database.connections.pgsql.url' => str_replace('-pooler', '', $url)]);
-    }
-    if ($host) {
-        config(['database.connections.pgsql.host' => str_replace('-pooler', '', $host)]);
-    }
-    \Illuminate\Support\Facades\DB::purge('pgsql');
-    
-    try {
-        \Illuminate\Support\Facades\Artisan::call('migrate:fresh', ['--force' => true]);
-        $output[] = 'Migrations: ' . trim(\Illuminate\Support\Facades\Artisan::output());
-    } catch (\Exception $e) {
-        $output[] = 'Migration Error: ' . $e->getMessage();
-    }
-    try {
-        \Illuminate\Support\Facades\Artisan::call('db:seed', ['--force' => true]);
-        $output[] = 'Seeding: ' . trim(\Illuminate\Support\Facades\Artisan::output());
-    } catch (\Exception $e) {
-        $output[] = 'Seed Error: ' . $e->getMessage();
-    }
-    // List users created
-    try {
-        $users = \App\Models\User::select('name','email','role')->get();
-        $output[] = 'Users in DB: ' . $users->toJson();
-    } catch (\Exception $e) {
-        $output[] = 'User query error: ' . $e->getMessage();
-    }
-    return response()->json(['status' => 'Setup Complete', 'details' => $output]);
-});
-
-Route::get('/run-migrations-live', function () {
-    try {
-        $dbConfig = config('database.connections.pgsql');
-        $hasPgsql = (!empty($dbConfig['url']) || !empty($dbConfig['host']));
-        if ($hasPgsql) {
-            $modified = false;
-            if (!empty($dbConfig['host']) && str_contains($dbConfig['host'], '-pooler')) {
-                config(['database.connections.pgsql.host' => str_replace('-pooler', '', $dbConfig['host'])]);
-                $modified = true;
-            }
-            if (!empty($dbConfig['url']) && str_contains($dbConfig['url'], '-pooler')) {
-                config(['database.connections.pgsql.url' => str_replace('-pooler', '', $dbConfig['url'])]);
-                $modified = true;
-            }
-            if ($modified) {
-                \Illuminate\Support\Facades\DB::purge('pgsql');
-            }
-
-            // Direct DDL to guarantee medicines.deleted_at and product_audit_logs exist immediately
-            try {
-                \Illuminate\Support\Facades\DB::connection('pgsql')->statement(
-                    'ALTER TABLE medicines ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP NULL'
-                );
-            } catch (\Throwable $e) {}
-
-            try {
-                \Illuminate\Support\Facades\DB::connection('pgsql')->statement("
-                    CREATE TABLE IF NOT EXISTS product_audit_logs (
-                        id BIGSERIAL PRIMARY KEY,
-                        user_id BIGINT NULL REFERENCES users(id) ON DELETE SET NULL,
-                        user_name VARCHAR(255) NULL,
-                        user_email VARCHAR(255) NULL,
-                        action VARCHAR(255) NOT NULL,
-                        description TEXT NULL,
-                        ip_address VARCHAR(45) NULL,
-                        user_agent TEXT NULL,
-                        affected_product_ids JSONB NULL,
-                        summary JSONB NULL,
-                        status VARCHAR(50) DEFAULT 'success',
-                        created_at TIMESTAMP NULL,
-                        updated_at TIMESTAMP NULL
-                    )
-                ");
-            } catch (\Throwable $e) {}
-
-            config(['database.default' => 'pgsql']);
-            \Illuminate\Support\Facades\Artisan::call('migrate', ['--database' => 'pgsql', '--force' => true]);
-            try {
-                if (\App\Models\MedicineMaster::where('medicine_name', 'like', '%Acogest%')->count() === 0) {
-                    \Illuminate\Support\Facades\Artisan::call('db:seed', [
-                        '--class' => 'Database\\Seeders\\MedicineMasterSeeder',
-                        '--force' => true,
-                    ]);
-                }
-            } catch (\Throwable $e) {}
-        } else {
-            \Illuminate\Support\Facades\Artisan::call('migrate', ['--force' => true]);
-            try {
-                if (\App\Models\MedicineMaster::where('medicine_name', 'like', '%Acogest%')->count() === 0) {
-                    \Illuminate\Support\Facades\Artisan::call('db:seed', [
-                        '--class' => 'Database\\Seeders\\MedicineMasterSeeder',
-                        '--force' => true,
-                    ]);
-                }
-            } catch (\Throwable $e) {}
-        }
-        $migrateOutput = \Illuminate\Support\Facades\Artisan::output();
-
-        $medicineColumns = \Illuminate\Support\Facades\Schema::hasTable('medicines')
-            ? \Illuminate\Support\Facades\Schema::getColumnListing('medicines')
-            : [];
-        $tokenColumns = \Illuminate\Support\Facades\Schema::hasTable('patient_tokens')
-            ? \Illuminate\Support\Facades\Schema::getColumnListing('patient_tokens')
-            : [];
-        $billColumns = \Illuminate\Support\Facades\Schema::hasTable('hospital_bills')
-            ? \Illuminate\Support\Facades\Schema::getColumnListing('hospital_bills')
-            : [];
-
-        return response()->json([
-            'status' => 'success',
-            'output' => trim($migrateOutput),
-            'medicines_columns' => $medicineColumns,
-            'patient_tokens_columns' => $tokenColumns,
-            'hospital_bills_columns' => $billColumns,
-        ]);
-    } catch (\Throwable $e) {
-        $error = $e->getMessage();
-        if ($e->getPrevious()) {
-            $error .= " | Previous: " . $e->getPrevious()->getMessage();
-        }
-        return response()->json([
-            'status' => 'error',
-            'message' => $error,
-            'trace' => $e->getTraceAsString(),
-        ], 500);
-    }
-});
-
-Route::get('/run-clear-medicines-live', function (\Illuminate\Http\Request $request) {
-    try {
-        $dbConfig = config('database.connections.pgsql');
-        $hasPgsql = (!empty($dbConfig['url']) || !empty($dbConfig['host']));
-        if ($hasPgsql) {
-            if (!empty($dbConfig['host']) && str_contains($dbConfig['host'], '-pooler')) {
-                config(['database.connections.pgsql.host' => str_replace('-pooler', '', $dbConfig['host'])]);
-            }
-            if (!empty($dbConfig['url']) && str_contains($dbConfig['url'], '-pooler')) {
-                config(['database.connections.pgsql.url' => str_replace('-pooler', '', $dbConfig['url'])]);
-            }
-            \Illuminate\Support\Facades\DB::purge('pgsql');
-
-            // Guarantee columns and tables exist
-            try {
-                \Illuminate\Support\Facades\DB::connection('pgsql')->statement(
-                    'ALTER TABLE medicines ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP NULL'
-                );
-            } catch (\Throwable $e) {}
-
-            try {
-                \Illuminate\Support\Facades\DB::connection('pgsql')->statement("
-                    CREATE TABLE IF NOT EXISTS product_audit_logs (
-                        id BIGSERIAL PRIMARY KEY,
-                        user_id BIGINT NULL REFERENCES users(id) ON DELETE SET NULL,
-                        user_name VARCHAR(255) NULL,
-                        user_email VARCHAR(255) NULL,
-                        action VARCHAR(255) NOT NULL,
-                        description TEXT NULL,
-                        ip_address VARCHAR(45) NULL,
-                        user_agent TEXT NULL,
-                        affected_product_ids JSONB NULL,
-                        summary JSONB NULL,
-                        status VARCHAR(50) DEFAULT 'success',
-                        created_at TIMESTAMP NULL,
-                        updated_at TIMESTAMP NULL
-                    )
-                ");
-            } catch (\Throwable $e) {}
-
-            config(['database.default' => 'pgsql']);
-        }
-
-        $admin = \App\Models\User::where('role', 'admin')->first()
-            ?? \App\Models\User::first()
-            ?? new \App\Models\User(['id' => 1, 'name' => 'Admin Maintenance', 'email' => 'admin@pharma.com', 'role' => 'admin']);
-
-        $service = app(\App\Services\ProductBulkDeletionService::class);
-        $previewBefore = $service->getPreviewStats();
-
-        $force = $request->has('force') || $request->has('purge');
-        $result = $service->execute($admin, $request->ip(), $request->userAgent());
-
-        if ($force) {
-            \Illuminate\Support\Facades\DB::table('medicine_batches')->delete();
-            \Illuminate\Support\Facades\DB::table('inventories')->delete();
-            \Illuminate\Support\Facades\DB::table('medicine_packagings')->delete();
-            \App\Models\Medicine::withTrashed()->forceDelete();
-        }
-
-        $activeRemaining = \App\Models\Medicine::count();
-        $archivedCount = \App\Models\Medicine::onlyTrashed()->count();
-
-        return response()->json([
-            'status' => 'success',
-            'message' => 'All existing medicines have been cleared successfully!',
-            'details' => [
-                'preview_before' => $previewBefore,
-                'result' => $result,
-                'active_medicines_remaining' => $activeRemaining,
-                'archived_medicines' => $archivedCount,
-                'database_driver' => config('database.default'),
-            ]
-        ]);
-    } catch (\Throwable $e) {
-        $error = $e->getMessage();
-        if ($e->getPrevious()) {
-            $error .= " | Previous: " . $e->getPrevious()->getMessage();
-        }
-        return response()->json([
-            'status' => 'error',
-            'message' => $error,
-            'trace' => $e->getTraceAsString(),
-        ], 500);
-    }
-});
-
-
-
-Route::get('/create-roles-tables', function () {
-    try {
-        $db = \Illuminate\Support\Facades\DB::connection();
-        
-        // Create roles table
-        $db->statement("CREATE TABLE IF NOT EXISTS roles (
-            id BIGSERIAL PRIMARY KEY,
-            name VARCHAR(255) NOT NULL UNIQUE,
-            slug VARCHAR(255) NOT NULL UNIQUE,
-            created_at TIMESTAMP,
-            updated_at TIMESTAMP
-        )");
-        
-        // Create role_permissions table
-        $db->statement("CREATE TABLE IF NOT EXISTS role_permissions (
-            id BIGSERIAL PRIMARY KEY,
-            role_id BIGINT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
-            feature VARCHAR(255) NOT NULL,
-            created_at TIMESTAMP,
-            updated_at TIMESTAMP,
-            UNIQUE(role_id, feature)
-        )");
-        
-        // Seed default roles
-        $roles = [
-            ['name' => 'Admin', 'slug' => 'admin'],
-            ['name' => 'Pharmacist', 'slug' => 'pharmacist'],
-            ['name' => 'Cashier', 'slug' => 'cashier'],
-            ['name' => 'Hospital', 'slug' => 'hospital'],
-            ['name' => 'Assistant Admin', 'slug' => 'assistant_admin'],
-        ];
-        
-        $inserted = 0;
-        foreach ($roles as $role) {
-            $exists = $db->table('roles')->where('slug', $role['slug'])->exists();
-            if (!$exists) {
-                $db->table('roles')->insert(array_merge($role, [
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ]));
-                $inserted++;
-            }
-        }
-        
-        // Also add to migrations table so Laravel doesn't re-run
-        $migrationName = '2026_10_01_000000_create_roles_and_permissions_tables';
-        $migExists = $db->table('migrations')->where('migration', $migrationName)->exists();
-        if (!$migExists) {
-            $batch = $db->table('migrations')->max('batch') ?? 0;
-            $db->table('migrations')->insert([
-                'migration' => $migrationName,
-                'batch' => $batch + 1,
-            ]);
-        }
-        
-        return response()->json([
-            'status' => 'success',
-            'message' => 'Roles tables created and seeded!',
-            'roles_inserted' => $inserted,
-        ]);
-    } catch (\Exception $e) {
-        return response()->json([
-            'status' => 'error',
-            'message' => $e->getMessage(),
-        ]);
-    }
-});
-
-Route::get('/cleanup-dummy', function () {
-    try {
-        // 1. Delete default users from Local DB if custom users exist
-        if (\App\Models\User::whereNotIn('email', ['admin@pharmacy.com', 'admin@gmail.com'])->exists()) {
-            \App\Models\User::whereIn('email', ['admin@pharmacy.com', 'admin@gmail.com'])->delete();
-            \App\Services\FirebaseService::deleteUser('admin@pharmacy.com');
-            \App\Services\FirebaseService::deleteUser('admin@gmail.com');
-        }
-
-        // Keep real users and delete example dummy users
-        $deletedUsers = \App\Models\User::where('email', 'like', '%@example.%')->forceDelete();
-
-        // 2. Delete from Firebase
-        $deletedFromFirebase = 0;
-        $fbUsers = \App\Services\FirebaseService::getUsersFromFirebase();
-        foreach ($fbUsers as $key => $fbData) {
-            $email = strtolower(trim($fbData['email'] ?? ''));
-            if ($email && !in_array($email, $keepEmails)) {
-                \App\Services\FirebaseService::deleteUser($email);
-                $deletedFromFirebase++;
-            }
-        }
-
-        // 3. Cleanup other tables
-        $deletedPatients = \Illuminate\Support\Facades\DB::table('patients')->delete();
-        $deletedDoctors = \Illuminate\Support\Facades\DB::table('doctors')->delete();
-        $deletedTokens = \Illuminate\Support\Facades\DB::table('patient_tokens')->delete();
-
-        return response()->json([
-            'status' => 'success',
-            'message' => 'Dummy data cleaned up completely!',
-            'deleted_users_db' => $deletedUsers,
-            'deleted_users_firebase' => $deletedFromFirebase,
-            'deleted_patients' => $deletedPatients,
-            'deleted_doctors' => $deletedDoctors,
-            'deleted_tokens' => $deletedTokens
-        ]);
-    } catch (\Exception $e) {
-        return response()->json(['status' => 'error', 'message' => $e->getMessage()]);
-    }
-});
-
-
-Route::middleware('throttle:10,1')->group(function () {
+Route::middleware(['auth', 'role:admin', 'throttle:10,1'])->group(function () {
     Route::get('/admin/migration', [\App\Http\Controllers\Admin\MigrationController::class, 'index'])
         ->name('admin.migration.index');
-
 
     Route::post('/admin/migration/dry-run', [\App\Http\Controllers\Admin\MigrationController::class, 'dryRun'])
         ->name('admin.migration.dry_run');
@@ -424,6 +87,13 @@ Route::prefix('doctor-portal')->name('doctor.')->group(function () {
 Route::middleware(['auth'])->group(function () {
 
     Route::get('/auth/user-role-status', [AuthController::class, 'userRoleStatus']);
+
+    // Online / Offline Connectivity Mode & Sync Queue Controls (Authenticated Users)
+    Route::prefix('connectivity')->name('connectivity.')->group(function () {
+        Route::get('/status', [\App\Http\Controllers\ConnectivityModeController::class, 'status'])->name('status');
+        Route::post('/mode', [\App\Http\Controllers\ConnectivityModeController::class, 'updateMode'])->name('mode.update');
+        Route::post('/sync-now', [\App\Http\Controllers\ConnectivityModeController::class, 'syncNow'])->name('sync-now');
+    });
 
     // 1. ADMIN ONLY ROUTES (Centralized Settings & User Management)
     Route::middleware(['role:admin'])->group(function () {
@@ -469,6 +139,13 @@ Route::middleware(['auth'])->group(function () {
             Route::get('/status/{jobId}', [\App\Http\Controllers\Admin\MedicineBulkActionController::class, 'jobStatus'])->name('status');
             Route::post('/retry/{jobId}', [\App\Http\Controllers\Admin\MedicineBulkActionController::class, 'retryJob'])->name('retry');
             Route::post('/cancel/{jobId}', [\App\Http\Controllers\Admin\MedicineBulkActionController::class, 'cancelJob'])->name('cancel');
+        });
+
+        // Firebase Asynchronous Sync Monitoring Dashboard (Admin Only)
+        Route::prefix('admin/firebase-sync')->name('admin.firebase-sync.')->group(function () {
+            Route::get('/', [\App\Http\Controllers\Admin\FirebaseSyncController::class, 'index'])->name('index');
+            Route::post('/{id}/retry', [\App\Http\Controllers\Admin\FirebaseSyncController::class, 'retry'])->name('retry');
+            Route::post('/retry-all', [\App\Http\Controllers\Admin\FirebaseSyncController::class, 'retryAll'])->name('retry-all');
         });
     });
 
@@ -666,54 +343,4 @@ Route::middleware(['auth'])->group(function () {
             Route::put('/profile', [\App\Http\Controllers\DoctorPortal\ProfileController::class, 'update'])->name('profile.update');
             Route::put('/profile/password', [\App\Http\Controllers\DoctorPortal\ProfileController::class, 'updatePassword'])->name('profile.password');
         });
-});
-
-
-
-Route::get('/test-gemini', function () {
-    $q = request('q', 'panadol');
-    $service = app(\App\Services\AiNormalizationService::class);
-    $res = $service->normalizeMedicineSearch($q);
-    return response()->json([
-        'query' => $q,
-        'api_key_configured' => !empty(config('services.gemini.api_key')),
-        'api_key_prefix' => substr(config('services.gemini.api_key'), 0, 5),
-        'result' => $res,
-    ]);
-});
-
-Route::get('/seed-medicines', function () {
-    try {
-        \Illuminate\Support\Facades\Artisan::call('db:seed', [
-            '--class' => 'RealMedicinesSeeder',
-            '--force' => true
-        ]);
-        return "100+ Medicines Seeded Successfully! <a href='/medicines'>Go Back</a>";
-    } catch (\Exception $e) {
-        return "Error seeding: " . $e->getMessage();
-    }
-});
-
-Route::get('/seed-master-medicines', function () {
-    try {
-        $dbConfig = config('database.connections.pgsql');
-        $hasPgsql = (!empty($dbConfig['url']) || !empty($dbConfig['host']));
-        if ($hasPgsql) {
-            config(['database.default' => 'pgsql']);
-        }
-        \Illuminate\Support\Facades\Artisan::call('db:seed', [
-            '--class' => 'Database\\Seeders\\MedicineMasterSeeder',
-            '--force' => true,
-        ]);
-        return response()->json([
-            'status' => 'success',
-            'output' => trim(\Illuminate\Support\Facades\Artisan::output()),
-            'master_count' => \App\Models\MedicineMaster::count(),
-        ]);
-    } catch (\Exception $e) {
-        return response()->json([
-            'status' => 'error',
-            'message' => $e->getMessage(),
-        ], 500);
-    }
 });

@@ -2,15 +2,17 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\HasStableUuid;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 
 
 class Supplier extends Model
 {
-    use HasFactory;
+    use HasFactory, HasStableUuid;
 
     protected $fillable = [
+        'uuid',
         'name',
         'contact_person',
         'phone',

@@ -82,6 +82,28 @@ class StockLedgerService
         // Sync inventory table directly from medicine_batches to guarantee single source of truth
         $this->syncInventory($medicineId);
 
+        // Enqueue asynchronous Firebase replication event inside the same DB transaction
+        $medicineUuid = Medicine::withTrashed()->where('id', $medicineId)->value('uuid');
+        $batchUuid = $batchId ? MedicineBatch::where('id', $batchId)->value('uuid') : null;
+        if ($medicineUuid && $movement->uuid) {
+            app(\App\Services\Firebase\FirebaseOutboxService::class)->enqueue(
+                eventType: 'stock_movement.created',
+                aggregateType: 'stock_movement',
+                aggregateUuid: $movement->uuid,
+                payload: [
+                    'medicine_uuid' => $medicineUuid,
+                    'batch_uuid' => $batchUuid,
+                    'type' => $movement->type,
+                    'quantity' => (float) $movement->quantity,
+                    'conversion_to_base' => (float) $movement->conversion_to_base,
+                    'base_quantity' => (float) $movement->base_quantity,
+                    'previous_stock' => (float) $movement->previous_stock,
+                    'new_stock' => (float) $movement->new_stock,
+                    'created_at' => $movement->created_at?->toIso8601String() ?? now()->toIso8601String(),
+                ]
+            );
+        }
+
         return $movement;
     }
 

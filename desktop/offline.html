@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Connecting to Pharmacy Server...</title>
+  <style>
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0f172a;
+      color: #f8fafc;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+    }
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 16px;
+      padding: 32px;
+      max-width: 460px;
+      width: 90%;
+      box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+    }
+    h1 { margin: 0 0 8px; font-size: 20px; }
+    p { margin: 0 0 20px; color: #94a3b8; font-size: 14px; line-height: 1.5; }
+    label { display: block; font-size: 12px; font-weight: 600; color: #cbd5e1; margin-bottom: 6px; }
+    input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid #475569;
+      background: #0f172a;
+      color: #f8fafc;
+      font-size: 14px;
+      margin-bottom: 14px;
+    }
+    .actions { display: flex; gap: 10px; }
+    button {
+      flex: 1;
+      padding: 10px 14px;
+      border: none;
+      border-radius: 8px;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 14px;
+    }
+    .primary { background: #0284c7; color: #fff; }
+    .secondary { background: #334155; color: #e2e8f0; }
+    .status { margin-top: 14px; font-size: 12px; color: #38bdf8; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Central Pharmacy Server Unreachable</h1>
+    <p>Waiting for the dedicated Windows Server on your local LAN. Automatic retry runs every 5 seconds.</p>
+    <label for="serverUrl">Central Server URL</label>
+    <input id="serverUrl" type="url" placeholder="http://192.168.1.10:8000" />
+    <div class="actions">
+      <button class="primary" onclick="saveAndRetry()">Save &amp; Connect</button>
+      <button class="secondary" onclick="retryNow()">Retry Now</button>
+    </div>
+    <div class="status" id="status">Checking server health...</div>
+  </div>
+  <script>
+    async function init() {
+      if (!window.pharmaDesktop) return;
+      const cfg = await window.pharmaDesktop.getServerConfig();
+      document.getElementById('serverUrl').value = cfg.serverUrl || 'http://192.168.1.10:8000';
+      checkLoop();
+    }
+    async function checkLoop() {
+      if (!window.pharmaDesktop) return;
+      const res = await window.pharmaDesktop.checkHealth();
+      if (res.ok) {
+        document.getElementById('status').textContent = 'Server online! Reconnecting...';
+        await window.pharmaDesktop.retryConnection();
+      } else {
+        document.getElementById('status').textContent = 'Server offline (' + (res.error || 'unreachable') + '). Retrying in 5s...';
+      }
+    }
+    async function saveAndRetry() {
+      const url = document.getElementById('serverUrl').value.trim();
+      await window.pharmaDesktop.setServerConfig(url);
+      await retryNow();
+    }
+    async function retryNow() {
+      document.getElementById('status').textContent = 'Connecting...';
+      await checkLoop();
+    }
+    init();
+    setInterval(checkLoop, 5000);
+  </script>
+</body>
+</html>
+

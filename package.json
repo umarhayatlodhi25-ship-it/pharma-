@@ -1,21 +1,85 @@
 {
     "$schema": "https://www.schemastore.org/package.json",
+    "name": "pharma-offline-desktop",
+    "version": "1.0.1",
+    "description": "Offline Pharmacy POS and Inventory Desktop Application",
     "private": true,
     "type": "module",
+    "main": "desktop/main.cjs",
     "engines": {
         "node": ">=20.0.0"
     },
     "scripts": {
         "build": "vite build",
-        "dev": "vite"
+        "dev": "vite",
+        "desktop:dev": "electron desktop/main.cjs",
+        "desktop:build": "npm run build && electron-builder --win nsis",
+        "desktop:dir": "npm run build && electron-builder --win dir"
     },
     "devDependencies": {
+        "@fortawesome/fontawesome-free": "^7.3.1",
         "@tailwindcss/vite": "^4.0.0",
         "axios": "^1.11.0",
         "concurrently": "^9.0.1",
+        "electron": "^45.4.1",
+        "electron-builder": "^26.18.0",
         "laravel-vite-plugin": "^2.0.0",
         "playwright": "^1.65.1",
         "tailwindcss": "^4.0.0",
         "vite": "^7.0.7"
+    },
+    "build": {
+        "appId": "com.pharmasystem.offline",
+        "productName": "Pharma System Offline",
+        "directories": {
+            "output": "dist-desktop-offline"
+        },
+        "asar": true,
+        "win": {
+            "target": [
+                "nsis"
+            ],
+            "artifactName": "Pharma-System-Offline-${version}-Setup.${ext}"
+        },
+        "nsis": {
+            "oneClick": false,
+            "perMachine": false,
+            "allowToChangeInstallationDirectory": true,
+            "createDesktopShortcut": true,
+            "createStartMenuShortcut": true,
+            "shortcutName": "Pharma System"
+        },
+        "extraResources": [
+            {
+                "from": "runtime/php",
+                "to": "php",
+                "filter": [
+                    "**/*"
+                ]
+            },
+            {
+                "from": ".",
+                "to": "app-source",
+                "filter": [
+                    "app/**",
+                    "bootstrap/**",
+                    "config/**",
+                    "database/**",
+                    "public/**",
+                    "resources/**",
+                    "routes/**",
+                    "storage/**",
+                    "vendor/**",
+                    "artisan",
+                    "composer.json",
+                    "composer.lock",
+                    ".env.example"
+                ]
+            }
+        ],
+        "files": [
+            "desktop/**",
+            "package.json"
+        ]
     }
 }

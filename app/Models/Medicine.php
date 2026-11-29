@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\HasStableUuid;
 use App\Services\PackagingService;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -13,9 +14,10 @@ use Illuminate\Support\Str;
 
 class Medicine extends Model
 {
-    use HasFactory, SoftDeletes;
+    use HasFactory, SoftDeletes, HasStableUuid;
 
     protected $fillable = [
+        'uuid',
         'category_id',
         'product_type',
         'name',

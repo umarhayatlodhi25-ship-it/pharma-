@@ -2,14 +2,15 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\HasStableUuid;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 
 class Customer extends Model
 {
-    use HasFactory;
+    use HasFactory, HasStableUuid;
 
-    protected $fillable = ['name', 'phone', 'email', 'address'];
+    protected $fillable = ['uuid', 'name', 'phone', 'email', 'address'];
 
     public function sales()
     {
