@@ -265,6 +265,8 @@
                 </div>
 
                 <div class="flex items-center space-x-2 sm:space-x-4">
+                    @include('partials.online-offline-widget')
+
                     <!-- Bell Icon -->
                     <button class="relative p-2 text-slate-500 hover:text-slate-700 transition">
                         <i class="fa-regular fa-bell text-lg"></i>

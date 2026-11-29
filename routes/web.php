@@ -88,6 +88,13 @@ Route::middleware(['auth'])->group(function () {
 
     Route::get('/auth/user-role-status', [AuthController::class, 'userRoleStatus']);
 
+    // Online / Offline Connectivity Mode & Sync Queue Controls (Authenticated Users)
+    Route::prefix('connectivity')->name('connectivity.')->group(function () {
+        Route::get('/status', [\App\Http\Controllers\ConnectivityModeController::class, 'status'])->name('status');
+        Route::post('/mode', [\App\Http\Controllers\ConnectivityModeController::class, 'updateMode'])->name('mode.update');
+        Route::post('/sync-now', [\App\Http\Controllers\ConnectivityModeController::class, 'syncNow'])->name('sync-now');
+    });
+
     // 1. ADMIN ONLY ROUTES (Centralized Settings & User Management)
     Route::middleware(['role:admin'])->group(function () {
         Route::get('/settings', [SettingsController::class, 'index'])->name('settings.index');

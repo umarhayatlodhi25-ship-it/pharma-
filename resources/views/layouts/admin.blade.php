@@ -263,6 +263,8 @@
                 </div>
 
                 <div class="flex items-center space-x-4">
+                    @include('partials.online-offline-widget')
+
                     @if(!$user || $user->isAdmin())
                     <a href="{{ route('settings.index') }}" class="p-2 text-slate-500 hover:text-slate-700 transition hidden sm:block" title="System Settings">
                         <i class="fa-solid fa-gear text-lg"></i>
